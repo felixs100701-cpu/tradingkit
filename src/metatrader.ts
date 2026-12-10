@@ -5,7 +5,11 @@
  * saved as HTML (.htm/.html) into a plain { headers, rows } table of the closed
  * trades: the same shape a CSV parser produces, so one row mapper can handle
  * both. No HTML library: MetaTrader reports are machine-generated tables, and a
- * tag-strip regex pass is enough and keeps this dependency-free.
+ * tag-strip pass is enough and keeps this dependency-free.
+ *
+ * The scans are indexOf loops, linear in the input. Lazy regexes would rescan
+ * to the end of the text for every unclosed tag, so a crafted 1 MB file of
+ * "<table>" took 20 seconds or more.
  */
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -23,8 +27,24 @@ function decodeEntities(s: string): string {
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)));
 }
 
+// Same result as html.replace(/<[^>]*>/g, " "): a "<" runs to the first ">"
+// after it; once a "<" has no ">" after it, no later "<" has one either, so
+// the rest stays as is.
+function stripTags(s: string): string {
+  let out = "";
+  let i = 0;
+  let lt: number;
+  while ((lt = s.indexOf("<", i)) !== -1) {
+    const gt = s.indexOf(">", lt + 1);
+    if (gt === -1) break;
+    out += s.slice(i, lt) + " ";
+    i = gt + 1;
+  }
+  return out + s.slice(i);
+}
+
 function cellText(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+  return decodeEntities(stripTags(html)).replace(/\s+/g, " ").trim();
 }
 
 /** Quick check whether a text is HTML (e.g. a MetaTrader report) rather than CSV. */
@@ -33,20 +53,76 @@ export function looksLikeHtml(text: string): boolean {
   return head.includes("<!doctype") || head.includes("<html") || head.includes("<table");
 }
 
-// tables -> rows -> cell texts
-function extractTables(text: string): string[][][] {
+// ASCII-only lowercase: same length as the input (String#toLowerCase can grow,
+// e.g. U+0130), and the old non-unicode /i regexes never folded non-ASCII
+// letters onto these ASCII tag names.
+const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+
+const isDH = (c: number) => c === 100 /* d */ || c === 104 /* h */;
+const anyOpen = () => true;
+
+// Next element in `lower` from `from`, equivalent to one exec() of the old
+// /<open[^>]*>([\s\S]*?)<close>/gi regex on the same string:
+// - the open tag ends at the FIRST ">" after it, and both that ">" and the
+//   whole close tag lie inside `lower` (callers pass the parent's content
+//   slice, as the old regexes ran on the parent's match; a slice rather than
+//   an end index, because indexOf would search past an end index to the end
+//   of the file, once per table or row);
+// - the close search starts after that ">", and the content ends at the FIRST
+//   matching close tag;
+// - an open tag without ">" or without a close tag returns null and the
+//   caller's loop ends, exactly like exec() returning null: every later open
+//   tag would fail the same way. Not rescanning for them keeps this linear.
+// Candidates rejected by okOpen / okClose advance by one character.
+function nextElement(
+  lower: string,
+  from: number,
+  open: string,
+  close: string,
+  closeLen: number,
+  okOpen: (o: number) => boolean,
+  okClose: (k: number) => boolean,
+): [contentStart: number, contentEnd: number, next: number] | null {
+  let o = lower.indexOf(open, from);
+  while (o !== -1 && !okOpen(o)) o = lower.indexOf(open, o + 1);
+  if (o === -1) return null;
+  const gt = lower.indexOf(">", o + open.length);
+  if (gt === -1) return null;
+  let k = lower.indexOf(close, gt + 1);
+  while (k !== -1 && !okClose(k)) k = lower.indexOf(close, k + 1);
+  if (k === -1) return null;
+  return [gt + 1, k, k + closeLen];
+}
+
+// tables -> rows -> cell texts. Exported from this module for the equivalence
+// test; the package entry point does not re-export it.
+export function extractTables(text: string): string[][][] {
+  const lower = asciiLower(text);
   const tables: string[][][] = [];
-  const tableRe = /<table[^>]*>([\s\S]*?)<\/table>/gi;
-  let tm: RegExpExecArray | null;
-  while ((tm = tableRe.exec(text))) {
+  let t: ReturnType<typeof nextElement>;
+  let ti = 0;
+  while ((t = nextElement(lower, ti, "<table", "</table>", 8, anyOpen, anyOpen))) {
+    ti = t[2];
+    const tableLower = lower.slice(t[0], t[1]);
+    const tableText = text.slice(t[0], t[1]);
     const rows: string[][] = [];
-    const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
-    let rm: RegExpExecArray | null;
-    while ((rm = rowRe.exec(tm[1]))) {
+    let r: ReturnType<typeof nextElement>;
+    let ri = 0;
+    while ((r = nextElement(tableLower, ri, "<tr", "</tr>", 5, anyOpen, anyOpen))) {
+      ri = r[2];
+      const rowLower = tableLower.slice(r[0], r[1]);
+      const rowText = tableText.slice(r[0], r[1]);
       const cells: string[] = [];
-      const cellRe = /<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi;
-      let cm: RegExpExecArray | null;
-      while ((cm = cellRe.exec(rm[1]))) cells.push(cellText(cm[1]));
+      let c: ReturnType<typeof nextElement>;
+      let ci = 0;
+      while ((c = nextElement(
+        rowLower, ci, "<t", "</t", 5,
+        (o) => isDH(rowLower.charCodeAt(o + 2)),
+        (k) => isDH(rowLower.charCodeAt(k + 3)) && rowLower.charCodeAt(k + 4) === 62 /* > */,
+      ))) {
+        ci = c[2];
+        cells.push(cellText(rowText.slice(c[0], c[1])));
+      }
       if (cells.length > 0) rows.push(cells);
     }
     if (rows.length > 0) tables.push(rows);

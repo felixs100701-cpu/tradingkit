@@ -4,4 +4,4 @@ export * from "./pnl.js";
 export * from "./fills.js";
 export * from "./grouping.js";
 export * from "./sessions.js";
-export * from "./metatrader.js";
+export { looksLikeHtml, parseHtmlReport } from "./metatrader.js";
