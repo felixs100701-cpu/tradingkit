@@ -1,0 +1,404 @@
+import { describe, it, expect } from "vitest";
+import {
+  calcPnl,
+  calcFuturesPnl,
+  calcStatus,
+  calcGrossWithCurrency,
+  getInstrumentCurrency,
+  getInstrumentSpec,
+  getLotMultiplier,
+  getSettlementCurrency,
+  grossDirectionalPnl,
+  isKnownInstrument,
+  netMt5Deal,
+  netMt5Deals,
+  normalizeFees,
+} from "../src/pnl.js";
+
+describe("calcPnl - LONG trades", () => {
+  it("calculates profit on a LONG BTC trade", () => {
+    // BTC: multiplier=1, LONG: (exitPrice - entryPrice) * size * 1
+    expect(calcPnl("BTCUSD", "LONG", 50000, 51000, 1)).toBe(1000);
+  });
+
+  it("calculates loss on a LONG BTC trade", () => {
+    expect(calcPnl("BTCUSD", "LONG", 51000, 50000, 1)).toBe(-1000);
+  });
+
+  it("scales with position size", () => {
+    expect(calcPnl("BTCUSD", "LONG", 50000, 51000, 2)).toBe(2000);
+  });
+});
+
+describe("calcPnl - SHORT trades", () => {
+  it("calculates profit on a SHORT BTC trade", () => {
+    // SHORT: (entryPrice - exitPrice) * size * multiplier
+    expect(calcPnl("BTCUSD", "SHORT", 51000, 50000, 1)).toBe(1000);
+  });
+
+  it("calculates loss on a SHORT BTC trade", () => {
+    expect(calcPnl("BTCUSD", "SHORT", 50000, 51000, 1)).toBe(-1000);
+  });
+});
+
+describe("calcPnl - fees", () => {
+  it("deducts fees from gross P&L", () => {
+    expect(calcPnl("BTCUSD", "LONG", 50000, 51000, 1, 10)).toBe(990);
+  });
+
+  it("defaults fees to 0", () => {
+    expect(calcPnl("BTCUSD", "LONG", 50000, 51000, 1)).toBe(1000);
+  });
+});
+
+describe("calcPnl - instrument multipliers", () => {
+  it("applies 100x multiplier for XAUUSD (gold)", () => {
+    // 1 lot gold, 1 point move = 100 USD
+    expect(calcPnl("XAUUSD", "LONG", 2000, 2001, 1)).toBe(100);
+  });
+
+  it("applies 1x multiplier for NAS100 (index)", () => {
+    expect(calcPnl("NAS100", "LONG", 18000, 18010, 1)).toBe(10);
+  });
+
+  it("applies 1000x multiplier for USOIL (energy)", () => {
+    expect(calcPnl("USOIL", "LONG", 80, 81, 1)).toBe(1000);
+  });
+});
+
+describe("calcFuturesPnl", () => {
+  it("calculates LONG futures profit correctly", () => {
+    // ES: tickSize=0.25, tickValue=12.50 USD, so 4 ticks * 12.50 = 50 USD
+    expect(calcFuturesPnl("LONG", 4000, 4001, 1, 0.25, 12.5)).toBe(50);
+  });
+
+  it("calculates SHORT futures profit correctly", () => {
+    expect(calcFuturesPnl("SHORT", 4001, 4000, 1, 0.25, 12.5)).toBe(50);
+  });
+
+  it("calculates LONG futures loss correctly", () => {
+    expect(calcFuturesPnl("LONG", 4001, 4000, 1, 0.25, 12.5)).toBe(-50);
+  });
+
+  it("scales with contract count", () => {
+    expect(calcFuturesPnl("LONG", 4000, 4001, 3, 0.25, 12.5)).toBe(150);
+  });
+
+  it("deducts fees from futures P&L", () => {
+    expect(calcFuturesPnl("LONG", 4000, 4001, 1, 0.25, 12.5, 5)).toBe(45);
+  });
+});
+
+describe("calcFuturesPnl - converting the gross, then netting fees, is a no-op at rate 1", () => {
+  // A caller that converts a futures gross into the account currency and THEN
+  // subtracts fees (gross * rate - fees) must get exactly calcFuturesPnl with
+  // fees when the rate is 1, i.e. a USD contract on a USD account.
+  const cases = [
+    { dir: "LONG" as const, entry: 18000, exit: 18010, contracts: 2, tickSize: 0.25, tickValue: 5, fees: 4.5 },
+    { dir: "SHORT" as const, entry: 5000, exit: 4990.5, contracts: 1, tickSize: 0.25, tickValue: 12.5, fees: 2.04 },
+    { dir: "LONG" as const, entry: 100, exit: 100, contracts: 3, tickSize: 0.01, tickValue: 1, fees: 0 }, // scratch
+  ];
+
+  for (const c of cases) {
+    it(`rate=1 path equals calc-with-fees (${c.dir} ${c.entry}->${c.exit})`, () => {
+      const grossThenNet = calcFuturesPnl(c.dir, c.entry, c.exit, c.contracts, c.tickSize, c.tickValue, 0) * 1 - c.fees;
+      const calcWithFees = calcFuturesPnl(c.dir, c.entry, c.exit, c.contracts, c.tickSize, c.tickValue, c.fees);
+      expect(grossThenNet).toBe(calcWithFees);
+    });
+  }
+});
+
+describe("calcPnl - futures roots delegate to tick value (not 1pt=$1)", () => {
+  it("prices NQ at $20/pt, not $1/pt", () => {
+    // 10pt move, 1 contract: (10/0.25)*5 = $200, NOT priceDiff*1 = $10
+    expect(calcPnl("NQ", "LONG", 20000, 20010, 1)).toBe(200);
+  });
+
+  it("prices ES at $50/pt", () => {
+    expect(calcPnl("ES", "LONG", 20000, 20010, 1)).toBe(500);
+  });
+
+  it("prices MNQ at $2/pt", () => {
+    // 100pt move: (100/0.25)*0.50 = $200
+    expect(calcPnl("MNQ", "LONG", 20000, 20100, 1)).toBe(200);
+  });
+
+  it("resolves the contract-month suffix (MNQU6 -> MNQ)", () => {
+    expect(calcPnl("MNQU6", "LONG", 20000, 20100, 1)).toBe(200);
+  });
+
+  it("subtracts fees on the delegated futures path", () => {
+    expect(calcPnl("NQ", "LONG", 20000, 20010, 1, 4)).toBe(196);
+  });
+
+  it("leaves CFD index aliases on the 1pt=$1 path (NAS100 != NQ)", () => {
+    expect(calcPnl("NAS100", "LONG", 18000, 18010, 1)).toBe(10);
+  });
+});
+
+describe("calcPnl - non-USD futures are not returned as USD (no FX context)", () => {
+  it("does not delegate FDAX to the EUR tick-value path", () => {
+    // calcPnl has no FX context, so an EUR tickValue (25/pt) must not be
+    // returned verbatim (250) and booked as USD. FDAX falls through to the CFD
+    // multiplier path instead (raw priceDiff * size = 10). calcGrossWithCurrency
+    // prices it in EUR.
+    expect(calcPnl("FDAX", "LONG", 18000, 18010, 1)).toBe(10);
+    expect(calcPnl("FDAX", "LONG", 18000, 18010, 1)).not.toBe(250);
+  });
+
+  it("still delegates USD futures roots to tick value", () => {
+    // The settlementCurrency check must not break NQ/ES/MNQ.
+    expect(calcPnl("NQ", "LONG", 20000, 20010, 1)).toBe(200);
+  });
+});
+
+describe("getSettlementCurrency - the currency calcPnl actually returns", () => {
+  it("marks the European indices that quote their contract size in EUR", () => {
+    // getLotMultiplier("DE40") is 1 EURO per point, not 1 USD: booking a DE40
+    // result as USD without converting it is off by the EURUSD rate.
+    for (const s of ["DE40", "GER40", "DAX", "DAX40", "GER30", "GER40.CASH"]) {
+      expect(getSettlementCurrency(s)).toBe("EUR");
+    }
+    for (const s of ["FRA40", "CAC40", "EU50", "SPA35", "ITA40"]) {
+      expect(getSettlementCurrency(s)).toBe("EUR");
+    }
+  });
+
+  it("marks the non-EUR foreign indices", () => {
+    expect(getSettlementCurrency("UK100")).toBe("GBP");
+    expect(getSettlementCurrency("SUI20")).toBe("CHF");
+    // JPN225 is the worst case: at 1:1 it would book a JPY amount ~150x too big.
+    expect(getSettlementCurrency("JPN225")).toBe("JPY");
+    expect(getSettlementCurrency("AUS200")).toBe("AUD");
+    expect(getSettlementCurrency("HK50")).toBe("HKD");
+  });
+
+  it("leaves every USD-settling instrument on USD so conversion is a no-op", () => {
+    for (const s of ["NAS100", "US500", "US30", "VIX", "CHN50", "XAUUSD", "GOLD",
+                     "USOIL", "UKOIL", "NATGAS", "BTCUSD", "AAPL", "EURUSD", "GBPUSD"]) {
+      expect(getSettlementCurrency(s)).toBe("USD");
+    }
+  });
+
+  it("books a forex pair in its QUOTE currency", () => {
+    expect(getSettlementCurrency("EURGBP")).toBe("GBP");
+    expect(getSettlementCurrency("GBPJPY")).toBe("JPY");
+    expect(getSettlementCurrency("AUDNZD")).toBe("NZD");
+  });
+
+  it("keeps USD-BASE pairs on USD, because calcPnl already divides by the exit price", () => {
+    // calcPnl's isUsdBase branch returns USD for these; claiming JPY/CHF/CAD
+    // here would convert an amount that is already in USD.
+    expect(getSettlementCurrency("USDJPY")).toBe("USD");
+    expect(getSettlementCurrency("USDCHF")).toBe("USD");
+    expect(getSettlementCurrency("USDCAD")).toBe("USD");
+  });
+
+  it("but getInstrumentCurrency reports the real quote currency of those pairs", () => {
+    // A gross built with grossDirectionalPnl does NOT divide by the exit price,
+    // so pairing it with getSettlementCurrency would book a JPY amount as USD
+    // (~150x too large). Guard both halves.
+    expect(getInstrumentCurrency("USDJPY")).toBe("JPY");
+    expect(getInstrumentCurrency("USDCHF")).toBe("CHF");
+    expect(getInstrumentCurrency("USDCAD")).toBe("CAD");
+    const gross = grossDirectionalPnl("LONG", 100, 100.5, 1, 100000);
+    const viaCalcPnl = calcPnl("USDJPY", "LONG", 100, 100.5, 1);
+    expect(gross).toBe(50000);
+    expect(Math.round(viaCalcPnl * 100) / 100).toBe(497.51);
+    expect(gross).not.toBeCloseTo(viaCalcPnl, 0);
+  });
+
+  it("resolves broker cash-CFD suffixes and non-USD crypto quotes", () => {
+    for (const s of ["DE40CASH", "DE40.CASH", "GER40.CASH", "DAX40CASH"]) {
+      expect(getInstrumentCurrency(s)).toBe("EUR");
+    }
+    expect(getInstrumentCurrency("UK100.CASH")).toBe("GBP");
+    expect(getInstrumentCurrency("US100.CASH")).toBe("USD");
+    expect(getInstrumentCurrency("BTCEUR")).toBe("EUR");
+    expect(getInstrumentCurrency("BTCUSD")).toBe("USD");
+  });
+
+  it("does not mistake a 6-char non-forex symbol for a pair", () => {
+    expect(getSettlementCurrency("BTCUSD")).toBe("USD");
+    expect(getSettlementCurrency("XAUUSD")).toBe("USD");
+    expect(getSettlementCurrency("XAUEUR")).toBe("EUR");
+  });
+
+  it("prices a DE40 short in EUR, to be converted at the EURUSD rate", () => {
+    // 10 lots short, 25500 -> 25440: 60 points x 10 lots x EUR 1 = EUR 600.
+    const gross = calcPnl("DE40", "SHORT", 25500, 25440, 10);
+    expect(gross).toBe(600);
+    expect(getSettlementCurrency("DE40")).toBe("EUR");
+    // Booked in a USD account at an EURUSD rate of 1.08.
+    expect(Math.round(gross * 1.08 * 100) / 100).toBe(648);
+  });
+});
+
+describe("calcGrossWithCurrency - amount and currency resolved together", () => {
+  it("prices a Eurex contract with tick maths, which calcPnl alone refuses to do", () => {
+    // FDAX is EUR 25 per point. calcPnl deliberately will not price it (it is
+    // synchronous with no FX context) and falls through to the CFD path, so it
+    // returns 100 for a 100-point move. 100 points x 1 contract = EUR 2500.
+    const r = calcGrossWithCurrency("FDAX", "LONG", 18000, 18100, 1);
+    expect(r.gross).toBe(2500);
+    expect(r.currency).toBe("EUR");
+    expect(calcPnl("FDAX", "LONG", 18000, 18100, 1)).toBe(100);
+  });
+
+  it("converts that FDAX gross to 2700 USD at 1.08, and leaves it at 2500 on a EUR account", () => {
+    const { gross } = calcGrossWithCurrency("FDAX", "LONG", 18000, 18100, 1);
+    expect(Math.round(gross * 1.08 * 100) / 100).toBe(2700);
+    expect(Math.round(gross * 1 * 100) / 100).toBe(2500);
+  });
+
+  it("names the Swiss contract CHF, not USD", () => {
+    expect(calcGrossWithCurrency("FSMI", "LONG", 12000, 12100, 1).currency).toBe("CHF");
+  });
+
+  it("agrees with calcPnl for a USD futures contract", () => {
+    for (const s of ["NQ", "ES", "MNQ"]) {
+      const r = calcGrossWithCurrency(s, "LONG", 20000, 20010, 1);
+      expect(r.currency).toBe("USD");
+      expect(r.gross).toBe(calcPnl(s, "LONG", 20000, 20010, 1));
+    }
+  });
+
+  it("agrees with calcPnl for a CFD", () => {
+    const r = calcGrossWithCurrency("DE40", "SHORT", 25500, 25440, 10);
+    expect(r.currency).toBe("EUR");
+    expect(r.gross).toBe(calcPnl("DE40", "SHORT", 25500, 25440, 10));
+  });
+});
+
+describe("getInstrumentCurrency - futures specs are authoritative", () => {
+  it("reports the Eurex settlement currency instead of falling through to USD", () => {
+    // getInstrumentSpec("FDAX").lotValue is 25, and those are 25 EUR per point:
+    // a USD currency next to that number would state the wrong amount.
+    expect(getInstrumentCurrency("FDAX")).toBe("EUR");
+    expect(getInstrumentCurrency("FDXM")).toBe("EUR");
+    expect(getInstrumentCurrency("FESX")).toBe("EUR");
+    expect(getInstrumentCurrency("FGBL")).toBe("EUR");
+    expect(getInstrumentCurrency("FSMI")).toBe("CHF");
+  });
+
+  it("leaves the US contracts on USD", () => {
+    for (const s of ["NQ", "ES", "MNQ", "MES", "MGC"]) {
+      expect(getInstrumentCurrency(s)).toBe("USD");
+    }
+  });
+
+  it("does NOT strip a cent-account suffix", () => {
+    // XAUUSDc is a cent-account symbol, where money is reported 100x. For gold
+    // that 100x cancels against the 100 oz contract size, so a multiplier of 1
+    // is the consistent one; stripping the c would price it 100x too large.
+    expect(getInstrumentCurrency("XAUUSDC")).toBe("USD");
+    expect(calcPnl("XAUUSDC", "LONG", 4000, 4001, 1)).toBe(1);
+    expect(calcPnl("XAUUSD", "LONG", 4000, 4001, 1)).toBe(100);
+  });
+});
+
+describe("isKnownInstrument", () => {
+  it("separates a real 1-per-point index from an unrecognised symbol", () => {
+    // getInstrumentSpec returns lotValue 1 for both, so only isKnownInstrument
+    // tells a real "1.00 USD per point" from a fallback.
+    expect(getInstrumentSpec("NAS100").lotValue).toBe(1);
+    expect(getInstrumentSpec("ZZZFAKE").lotValue).toBe(1);
+    expect(isKnownInstrument("NAS100")).toBe(true);
+    expect(isKnownInstrument("ZZZFAKE")).toBe(false);
+  });
+
+  it("knows the instruments it can actually price", () => {
+    for (const s of ["DE40", "GER40.CASH", "XAUUSD", "EURUSD", "USDJPY", "GBPCHF", "FDAX", "MNQU6", "BTCUSD", "AAPL"]) {
+      expect(isKnownInstrument(s)).toBe(true);
+    }
+  });
+
+  it("rejects what only LOOKS priceable", () => {
+    // The forex arm accepts any 6-char symbol merely CONTAINING a major
+    // currency, so these resolve to 100000 and would print a bogus quote
+    // currency. The cent-account suffix is excluded for the reason documented
+    // in getInstrumentCurrency: its 100x scaling cancels the contract size.
+    for (const s of ["USDSEK", "EURTRY", "XAUUSDC", "BANANA", ""]) {
+      expect(isKnownInstrument(s)).toBe(false);
+    }
+  });
+
+  it("keeps getLotMultiplier's default of 1 for unknown symbols", () => {
+    expect(getLotMultiplier("ZZZFAKE")).toBe(1);
+    expect(getLotMultiplier("NAS100")).toBe(1);
+    expect(getLotMultiplier("XAUUSD")).toBe(100);
+    expect(getLotMultiplier("EURUSD")).toBe(100000);
+    expect(getLotMultiplier("UK100")).toBe(10);
+  });
+});
+
+describe("getInstrumentSpec", () => {
+  it("uses the futures per-point value and the forex pip size", () => {
+    expect(getInstrumentSpec("NQ")).toEqual({ lotValue: 20, pipSize: 1 });
+    expect(getInstrumentSpec("FDAX")).toEqual({ lotValue: 25, pipSize: 1 });
+    expect(getInstrumentSpec("EURUSD")).toEqual({ lotValue: 100000, pipSize: 0.0001 });
+    expect(getInstrumentSpec("USDJPY")).toEqual({ lotValue: 100000, pipSize: 0.01 });
+    expect(getInstrumentSpec("GOLD")).toEqual({ lotValue: 100, pipSize: 0.01 });
+  });
+});
+
+describe("MT5 netting: a positive (carry) swap adds to pnl and is NOT a fee", () => {
+  //   pnl  = profit + swap + commission   (all signed; negative = charged)
+  //   fees = |commission| + max(0, -swap) (only the charged side is a cost)
+
+  it("a +3 carry swap increases net pnl and is excluded from fees", () => {
+    const { pnl, fees } = netMt5Deal(100, 3, -2);
+    expect(pnl).toBe(101);
+    expect(fees).toBe(2);
+  });
+
+  it("charged swap + commission reduce net pnl and are counted as fees", () => {
+    const { pnl, fees } = netMt5Deal(100, -2.5, -4);
+    expect(pnl).toBe(93.5);
+    expect(fees).toBe(6.5);
+  });
+
+  it("netMt5Deals sums the deals of a position and ignores non-finite values", () => {
+    const { pnl, fees } = netMt5Deals([
+      { profit: 100, swap: 3, commission: -2 },
+      { profit: -50, swap: -1, commission: -2 },
+      { profit: Number.NaN, swap: Infinity },
+    ]);
+    expect(pnl).toBe(48);
+    expect(fees).toBe(5);
+  });
+});
+
+describe("fee invariants (fees >= 0, pnl = gross - fees)", () => {
+  it("normalizeFees returns a finite non-negative magnitude", () => {
+    expect(normalizeFees(-50)).toBe(50); // sign-flipped fee must not ADD to pnl
+    expect(normalizeFees("12.5")).toBe(12.5);
+    expect(normalizeFees(0)).toBe(0);
+    expect(normalizeFees(NaN)).toBe(0);
+    expect(normalizeFees(Infinity)).toBe(0);
+    expect(normalizeFees(undefined)).toBe(0);
+    expect(normalizeFees(null)).toBe(0);
+  });
+
+  it("calcFuturesPnl subtracts fees from gross", () => {
+    const gross = calcFuturesPnl("LONG", 18000, 18010, 1, 0.25, 5, 0);
+    const net = calcFuturesPnl("LONG", 18000, 18010, 1, 0.25, 5, 7.5);
+    expect(net).toBe(gross - 7.5);
+  });
+});
+
+describe("calcStatus is three-way (a net-zero scratch is BREAKEVEN, not LOSS)", () => {
+  it("returns WIN for positive P&L", () => {
+    expect(calcStatus(100)).toBe("WIN");
+    expect(calcStatus(0.01)).toBe("WIN");
+  });
+
+  it("returns LOSS for negative P&L", () => {
+    expect(calcStatus(-1)).toBe("LOSS");
+    expect(calcStatus(-1000)).toBe("LOSS");
+  });
+
+  it("returns BREAKEVEN for zero P&L", () => {
+    expect(calcStatus(0)).toBe("BREAKEVEN");
+  });
+});

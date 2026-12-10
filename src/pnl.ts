@@ -1,0 +1,452 @@
+/**
+ * PnL per instrument type: forex, metals, energy, CFD indices, crypto, single
+ * stocks and exchange-traded futures.
+ *
+ * CFD contract sizes follow FTMO's MT5 symbol specifications
+ * (https://ftmo.com/en/trading-instruments/). Other brokers can use different
+ * contract sizes for the same CFD name, so compare them with your broker's
+ * symbol specification. Exchange-traded futures are priced with the tick
+ * table in futures.ts.
+ *
+ * Everything here is synchronous and never converts between currencies:
+ * getSettlementCurrency() and getInstrumentCurrency() tell you which currency
+ * a result is in, and converting it to the account currency is up to you.
+ */
+import { getFuturesSpecs } from "./futures.js";
+
+/** Trade direction. */
+export type Direction = "LONG" | "SHORT";
+
+/**
+ * Contract size of a symbol: what a move of one price unit is worth per lot,
+ * in the instrument's quote currency (see getInstrumentCurrency).
+ *
+ * Returns null for an unknown symbol, not 1, so "unknown" can be told apart
+ * from "one point is worth one unit", which NAS100 legitimately is.
+ */
+function resolveLotMultiplier(symbol: string): number | null {
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+  // ── Metals ──────────────────────────────────────────────────────────────
+  if (s === "XAUUSD" || s === "GOLD" || s === "XAUEUR" || s === "XAUGBP")
+    return 100;       // 1 lot = 100 troy oz
+  if (s === "XAGUSD" || s === "SILVER" || s === "XAGEUR")
+    return 5000;      // 1 lot = 5,000 troy oz
+  if (s === "XPTUSD" || s === "PLATINUM")
+    return 100;       // 1 lot = 100 troy oz
+  if (s === "XPDUSD" || s === "PALLADIUM")
+    return 100;
+
+  // ── Energy ───────────────────────────────────────────────────────────────
+  if (s === "USOIL" || s === "WTI" || s === "CL" || s === "CRUDE")
+    return 1000;      // 1 lot = 1,000 barrels
+  if (s === "UKOIL" || s === "BRENT" || s === "BRENTOIL")
+    return 1000;
+  if (s === "NATGAS" || s === "NG")
+    return 10000;     // 1 lot = 10,000 MMBtu
+
+  // ── Indices (CFD - FTMO MT5 contract sizes) ──────────────────────────────
+  // Formula: PnL = price_diff × lots × contract_size
+  // Source: FTMO MT5 symbol specifications (verified from MT5 app)
+  // US Indices - FTMO uses contract size 1 for all US indices
+  if (["NAS100", "US100", "NASDAQ", "NDX", "NQ", "NAS100CASH", "US100CASH"].includes(s))
+    return 1;         // FTMO MT5: contract size 1 → 1 lot, 1pt = $1
+  if (["US500", "SPX500", "SP500", "SPX", "ES", "US500CASH"].includes(s))
+    return 1;         // FTMO MT5: contract size 1 → 1 lot, 1pt = $1
+  if (["US30", "DJ30", "DOW", "YM", "US30CASH"].includes(s))
+    return 1;         // FTMO MT5: contract size 1 → 1 lot, 1pt = $1
+  if (["US2000", "RTY", "US2000CASH"].includes(s))
+    return 1;         // FTMO MT5: contract size 1
+  if (s === "VIX")
+    return 100;
+  // European Indices
+  if (["GER40", "DAX", "DAX40", "DE40", "GER30", "GER40CASH"].includes(s))
+    return 1;         // contract size 1, quoted in EUR
+  if (["UK100", "FTSE", "FTSE100", "UK100CASH"].includes(s))
+    return 10;        // contract size 10 (GBP)
+  if (["FRA40", "CAC40", "CAC", "FRA40CASH"].includes(s))
+    return 10;        // contract size 10 (EUR)
+  if (["EU50", "EURO50", "EUSTX50", "EU50CASH"].includes(s))
+    return 10;
+  if (["SPA35", "IBEX35"].includes(s))
+    return 10;
+  if (["ITA40", "FTMIB"].includes(s))
+    return 10;
+  if (["SUI20", "SMI"].includes(s))
+    return 10;
+  // Asian / Other Indices
+  if (["JPN225", "NIKKEI", "NI225", "JP225CASH"].includes(s))
+    return 100;       // contract size 100 (JPY) - use 100 as approx
+  if (["AUS200", "ASX200", "AUS200CASH"].includes(s))
+    return 10;
+  if (["HK50", "HSI", "HK50CASH"].includes(s))
+    return 10;
+  if (["CHN50", "CN50"].includes(s))
+    return 10;
+
+  // ── Crypto (1 lot = 1 coin) ──────────────────────────────────────────────
+  if (s.startsWith("BTC") || s === "BITCOIN")  return 1;
+  if (s.startsWith("ETH") || s === "ETHEREUM") return 1;
+  if (s.startsWith("XRP"))  return 1;
+  if (s.startsWith("SOL"))  return 1;
+  if (s.startsWith("BNB"))  return 1;
+  if (s.startsWith("ADA"))  return 1;
+  if (s.startsWith("DOT"))  return 1;
+  if (s.startsWith("LTC"))  return 1;
+  if (s.startsWith("AVAX")) return 1;
+  if (s.startsWith("LINK")) return 1;
+
+  // ── Individual Stocks (1 lot = 1 share) ─────────────────────────────────
+  if (["AAPL", "TSLA", "NVDA", "AMZN", "GOOGL", "GOOG", "META", "MSFT",
+       "NFLX", "AMD", "INTC", "BABA", "UBER", "SPOT", "PYPL"].includes(s))
+    return 1;
+
+  // ── Forex (standard lot = 100,000 units) ────────────────────────────────
+  // Only apply forex multiplier if symbol looks like a forex pair (6 chars, contains major currency)
+  const majorCurrencies = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+  const looksLikeForex = s.length === 6 && majorCurrencies.some(c => s.includes(c));
+  if (looksLikeForex) return 100000;
+
+  // Unknown symbol or empty: null, not 1 (see the comment above).
+  return null;
+}
+
+/**
+ * Contract size per lot (see resolveLotMultiplier), with unknown symbols
+ * defaulting to 1. Use isKnownInstrument() when you need to know whether the
+ * 1 is real.
+ */
+export function getLotMultiplier(symbol: string): number {
+  return resolveLotMultiplier(symbol) ?? 1;
+}
+
+/**
+ * Whether the symbol can actually be priced, as opposed to falling back to the
+ * default multiplier of 1. Check it before you show a contract value to a user
+ * or hand it to an AI model: an invented "1.00 per point" reads like a fact
+ * and is worse than admitting the symbol is unknown.
+ */
+export function isKnownInstrument(symbol: string): boolean {
+  if (getFuturesSpecs(symbol)) return true;
+  const raw = resolveLotMultiplier(symbol);
+  if (raw === null) return false;
+  // The forex arm accepts ANY 6-character symbol merely CONTAINING a major
+  // currency, so "USDSEK" resolves to 100000 and then falls through
+  // getInstrumentCurrency's quote gate to a bogus "USD". 100000 is returned by
+  // that arm and by no other branch in this file, so it identifies the arm
+  // exactly; re-test it strictly. Every explicit branch is unaffected.
+  if (raw !== 100000) return true;
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const MAJORS = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+  return s.length === 6 && MAJORS.includes(s.slice(0, 3)) && MAJORS.includes(s.slice(3));
+}
+
+/**
+ * Currency an instrument's contract size is quoted in, i.e. the currency a raw
+ * `points x lots x contractSize` gross comes out in (grossDirectionalPnl).
+ *
+ * getLotMultiplier() returns a bare per-point number without a currency: DE40
+ * is "1" because one DAX point per lot is worth one EURO, UK100 is "10"
+ * because one FTSE point is worth TEN POUNDS. Booking that number in a USD
+ * account without converting it is off by the exchange rate.
+ *
+ * If your gross comes from grossDirectionalPnl, use this function. If it comes
+ * from calcPnl(), use getSettlementCurrency() instead, which differs for
+ * USD-base forex pairs.
+ *
+ * The groups below follow the same order as resolveLotMultiplier, so the two
+ * tables stay easy to compare.
+ */
+export function getInstrumentCurrency(symbol: string): string {
+  // Exchange-traded futures carry their settlement currency in their spec
+  // table, and it is authoritative (FDAX is EUR 25 per point, not USD 25).
+  const futures = getFuturesSpecs(symbol);
+  if (futures) return futures.settlementCurrency ?? "USD";
+
+  // Brokers suffix the cash CFD of an index (GER40.CASH, UK100CASH). Strip it
+  // once here instead of listing every variant twice: no USD-quoted symbol
+  // collides with a non-USD one after the suffix is gone.
+  //
+  // Deliberately NOT stripping a broker account-type suffix such as the "c"
+  // of a cent-account symbol (XAUUSDc). On a cent account money is reported
+  // 100x; for gold that 100x cancels against the 100 oz contract size, so
+  // XAUUSDC is priced with a multiplier of 1. Normalizing the suffix away
+  // would make cent-account amounts 100x too large.
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/CASH$/, "");
+
+  // ── Metals: the quote currency is in the symbol ──────────────────────────
+  if (s === "XAUEUR" || s === "XAGEUR") return "EUR";
+  if (s === "XAUGBP") return "GBP";
+  if (["XAUUSD", "GOLD", "XAGUSD", "SILVER", "XPTUSD", "PLATINUM", "XPDUSD", "PALLADIUM"].includes(s))
+    return "USD";
+
+  // ── Energy: WTI, Brent and Henry Hub all settle in USD ───────────────────
+  if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG"].includes(s))
+    return "USD";
+
+  // ── Indices: the currency the contract size is quoted in ─────────────────
+  if (["GER40", "DAX", "DAX40", "DE40", "GER30"].includes(s)) return "EUR";
+  if (["UK100", "FTSE", "FTSE100"].includes(s)) return "GBP";
+  if (["FRA40", "CAC40", "CAC"].includes(s)) return "EUR";
+  if (["EU50", "EURO50", "EUSTX50"].includes(s)) return "EUR";
+  if (["SPA35", "IBEX35"].includes(s)) return "EUR";
+  if (["ITA40", "FTMIB"].includes(s)) return "EUR";
+  if (["SUI20", "SMI"].includes(s)) return "CHF";
+  if (["JPN225", "NIKKEI", "NI225", "JP225"].includes(s)) return "JPY";
+  if (["AUS200", "ASX200"].includes(s)) return "AUD";
+  if (["HK50", "HSI"].includes(s)) return "HKD";
+  // US indices, VIX and the USD-quoted China A50 CFD need no conversion.
+
+  // ── Anything quoted as a 6-character PAIR ────────────────────────────────
+  // Forex (EURGBP -> GBP) and crypto in a non-USD quote (BTCEUR -> EUR): both
+  // are "base+quote", and grossDirectionalPnl books them in the QUOTE currency.
+  // Gated on the quote actually being a currency so XAUUSD-style symbols that
+  // already fell through above cannot reach here with a bogus 3-letter tail.
+  const QUOTES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+  if (s.length === 6 && QUOTES.includes(s.slice(3))) return s.slice(3);
+
+  // Single stocks, unknown symbols: USD (conversion is a no-op).
+  return "USD";
+}
+
+/**
+ * Currency the value returned by calcPnl() is denominated in.
+ *
+ * Identical to getInstrumentCurrency EXCEPT for USD-base forex pairs: calcPnl
+ * divides those by the exit price, so USDJPY/USDCHF/USDCAD already come back
+ * in USD even though the pair is quoted in JPY/CHF/CAD. Converting them again
+ * would be wrong.
+ *
+ * Do not pair this with a gross that did NOT go through calcPnl: a gross built
+ * with grossDirectionalPnl has no such division, so it needs
+ * getInstrumentCurrency, or a USDJPY round trip is booked ~150x too large.
+ */
+export function getSettlementCurrency(symbol: string): string {
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (s.length === 6 && s.startsWith("USD") && getLotMultiplier(s) === 100000) return "USD";
+  return getInstrumentCurrency(s);
+}
+
+/**
+ * PnL in the instrument's SETTLEMENT currency (see getSettlementCurrency), net
+ * of `fees`. For a USD-settling instrument on a USD account that is already
+ * the account currency; for an EUR/GBP/JPY/CHF/AUD/HKD instrument convert it
+ * before booking, or e.g. EUR 584.95 is booked as USD 584.95.
+ *
+ * Exchange-traded futures roots (NQ, ES, MNQ, CL, ...) are priced with their
+ * tick value. Non-USD futures (Eurex FDAX, FESX, ...) are NOT: they fall
+ * through to the CFD path because this function has no FX context. Use
+ * calcGrossWithCurrency() for those.
+ */
+export function calcPnl(
+  symbol: string,
+  direction: Direction,
+  entryPrice: number,
+  exitPrice: number,
+  size: number,      // lots
+  fees = 0
+): number {
+  // An exchange-traded futures root (NQ/ES/MNQ/CL/...) uses its tick value,
+  // not the CFD "1 point = 1 unit" assumption. getFuturesSpecs returns null for
+  // CFD index names (NAS100/US100/GER40), so those still use getLotMultiplier
+  // below (NQ is 20 USD per point, NAS100 1 USD per point).
+  //
+  // Only USD-settling contracts are delegated: this function has no FX
+  // context, so it must not return an EUR/CHF amount (Eurex FDAX/FESX/FGBL/
+  // FDXM/FSMI) that a caller would book as USD. Use calcGrossWithCurrency for
+  // those; here, non-USD specs fall through to the CFD path.
+  const futuresSpec = getFuturesSpecs(symbol);
+  if (futuresSpec && (futuresSpec.settlementCurrency ?? "USD") === "USD") {
+    return calcFuturesPnl(
+      direction, entryPrice, exitPrice, size,
+      futuresSpec.tickSize, futuresSpec.tickValue, fees,
+    );
+  }
+
+  const multiplier = getLotMultiplier(symbol);
+  const priceDiff = direction === "LONG"
+    ? exitPrice - entryPrice
+    : entryPrice - exitPrice;
+
+  // For USD/XXX pairs (e.g. USDJPY), profit is in JPY → convert back to USD
+  // Simplified: use exit price as rate for USD/XXX pairs
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const isUsdBase = s.startsWith("USD") && s.length === 6 && multiplier === 100000;
+
+  let raw: number;
+  if (isUsdBase) {
+    // USD/JPY etc: pip value = (lot_size / exit_price)
+    raw = (priceDiff / exitPrice) * size * multiplier;
+  } else {
+    raw = priceDiff * size * multiplier;
+  }
+
+  return raw - fees;
+}
+
+/**
+ * Calculate PnL for Futures trades.
+ * Formula:
+ *   Long:  ((exitPrice - entryPrice) / tickSize) * tickValue * contracts
+ *   Short: ((entryPrice - exitPrice) / tickSize) * tickValue * contracts
+ */
+export function calcFuturesPnl(
+  direction: Direction,
+  entryPrice: number,
+  exitPrice: number,
+  contracts: number,
+  tickSize: number,
+  tickValue: number,
+  fees = 0
+): number {
+  const priceDiff =
+    direction === "LONG"
+      ? exitPrice - entryPrice
+      : entryPrice - exitPrice;
+
+  const ticks = priceDiff / tickSize;
+  const raw = ticks * tickValue * contracts;
+  return raw - fees;
+}
+
+/** WIN for a positive PnL, LOSS for a negative one, BREAKEVEN for exactly 0. */
+export function calcStatus(pnl: number): "WIN" | "LOSS" | "BREAKEVEN" {
+  if (pnl > 0) return "WIN";
+  if (pnl < 0) return "LOSS";
+  return "BREAKEVEN";
+}
+
+/**
+ * Normalize a user- or broker-supplied fee to a finite, non-negative
+ * magnitude. Guards against two failure modes:
+ *   - A sign-flipped fee (e.g. -50) must NOT inflate PnL. The calc functions
+ *     do `raw - fees`, so a negative fee would ADD to profit; abs() prevents
+ *     that.
+ *   - A non-numeric/NaN/Infinity value must not turn PnL or fees into NaN.
+ * With fees normalized, fees are always >= 0 and `pnl = gross - fees` holds.
+ */
+export function normalizeFees(value: unknown): number {
+  const n = Math.abs(Number(value));
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Per-instrument sizing spec for risk / position-size calculators.
+ *
+ * `lotValue` is the canonical PnL multiplier (getLotMultiplier), so the
+ * position size a user is shown matches how PnL is actually booked. For
+ * exchange-traded futures roots (NQ/ES/CL/...) the per-point value is the
+ * futures contractSize (= tickValue/tickSize), the same number calcPnl uses
+ * via getFuturesSpecs.
+ *
+ * `pipSize` is display-only: it sets the "SL pips" granularity. It cancels out
+ * of the lot-size math (lotSize = risk / (|priceDiff| * lotValue)), so it never
+ * affects sizing, only the pips count shown next to it.
+ */
+export function getInstrumentSpec(symbol: string): { lotValue: number; pipSize: number } {
+  const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+  // Exchange-traded futures roots keep their tick-based per-point value.
+  const futuresSpec = getFuturesSpecs(symbol);
+  const lotValue = futuresSpec ? futuresSpec.tickValue / futuresSpec.tickSize : getLotMultiplier(symbol);
+
+  // Display granularity for the SL-pips readout (does not affect lot sizing).
+  let pipSize = 1;
+  const majorCurrencies = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+  const looksLikeForex = s.length === 6 && majorCurrencies.some((c) => s.includes(c));
+  if (looksLikeForex) pipSize = s.includes("JPY") ? 0.01 : 0.0001;
+  else if (s.startsWith("XAU") || s === "GOLD") pipSize = 0.01;
+  else if (s.startsWith("XAG") || s === "SILVER") pipSize = 0.001;
+
+  return { lotValue, pipSize };
+}
+
+// ── Broker netting helpers ──────────────────────────────────────────────────
+
+export type Mt5Netting = { pnl: number; fees: number };
+
+/** typeof NaN / Infinity is "number", so a plain typeof check is not enough. */
+const finite = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
+
+/**
+ * Net one MetaTrader 5 deal.
+ *
+ * MT5 reports commission and swap as SIGNED per-deal numbers (negative =
+ * charged, positive = credited). `pnl` is the signed sum profit + swap +
+ * commission; `fees` holds COSTS only: the commission magnitude plus the
+ * charged (negative) part of the swap. A positive (carry) swap is income, NOT
+ * a fee.
+ *
+ * Returns raw money: on a cent account, scale the result yourself. Only use
+ * this for signed MT5 deal values; a CSV export whose commission sign is
+ * unknown needs its own convention.
+ */
+export function netMt5Deal(profit: unknown, swap: unknown, commission: unknown): Mt5Netting {
+  const p = finite(profit);
+  const s = finite(swap);
+  const c = finite(commission);
+  return { pnl: p + s + c, fees: Math.abs(c) + Math.max(0, -s) };
+}
+
+/** Sum netMt5Deal over the deals of one position. */
+export function netMt5Deals(
+  deals: ReadonlyArray<{ profit?: unknown; swap?: unknown; commission?: unknown }>
+): Mt5Netting {
+  let pnl = 0;
+  let fees = 0;
+  for (const d of deals) {
+    const n = netMt5Deal(d.profit, d.swap, d.commission);
+    pnl += n.pnl;
+    fees += n.fees;
+  }
+  return { pnl, fees };
+}
+
+/**
+ * Directional gross for a CFD-style fill: (exit - entry) for LONG, inverted for
+ * SHORT, times quantity times contract size. The result is in the
+ * instrument's quote currency (getInstrumentCurrency).
+ */
+export function grossDirectionalPnl(
+  direction: Direction,
+  entryPrice: number,
+  exitPrice: number,
+  qty: number,
+  contractSize: number
+): number {
+  const priceDiff = direction === "LONG" ? exitPrice - entryPrice : entryPrice - exitPrice;
+  return priceDiff * qty * contractSize;
+}
+
+/**
+ * Gross PnL in the INSTRUMENT's own currency, together with that currency.
+ *
+ * Use this when you convert into an account currency: amount and currency are
+ * resolved together, so they cannot disagree. Unlike calcPnl it prices non-USD
+ * futures too (FDAX: a 100-point move on 1 contract is EUR 2500, where calcPnl
+ * returns 100).
+ *
+ * Fees are NOT applied here: they are usually charged in the account currency,
+ * so net them AFTER converting the gross.
+ */
+export function calcGrossWithCurrency(
+  symbol: string,
+  direction: Direction,
+  entryPrice: number,
+  exitPrice: number,
+  size: number,
+): { gross: number; currency: string } {
+  const spec = getFuturesSpecs(symbol);
+  if (spec) {
+    // Covers USD contracts too, where this is exactly what calcPnl already does.
+    return {
+      gross: calcFuturesPnl(direction, entryPrice, exitPrice, size, spec.tickSize, spec.tickValue, 0),
+      currency: spec.settlementCurrency ?? "USD",
+    };
+  }
+  return {
+    gross: calcPnl(symbol, direction, entryPrice, exitPrice, size, 0),
+    currency: getSettlementCurrency(symbol),
+  };
+}
