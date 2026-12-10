@@ -389,7 +389,7 @@ describe("getInstrumentSpec", () => {
     expect(getInstrumentSpec("GOLD")).toEqual({ lotValue: 100, pipSize: 0.01 });
   });
 
-  it("gives gold and silver their metal pip, not the forex 0.0001", () => {
+  it("gives gold, silver, platinum and palladium their metal pip, not the forex 0.0001", () => {
     // XAUUSD and XAGUSD are 6 characters and contain USD, so a loose forex
     // test would claim them: a gold stop would read 100x (silver 10x) too many
     // pips. lotValue is unaffected.
@@ -398,6 +398,11 @@ describe("getInstrumentSpec", () => {
     }
     for (const s of ["XAGUSD", "XAGEUR"]) {
       expect(getInstrumentSpec(s)).toEqual({ lotValue: 5000, pipSize: 0.001 });
+    }
+    // XPTUSD and XPDUSD fell into the same forex test (0.0001, 100x too many
+    // pips). Both trade like gold, in USD per ounce with a 100 oz lot.
+    for (const s of ["XPTUSD", "PLATINUM", "XPTEUR", "XPDUSD", "PALLADIUM", "XPDGBP"]) {
+      expect(getInstrumentSpec(s)).toEqual({ lotValue: 100, pipSize: 0.01 });
     }
   });
 });

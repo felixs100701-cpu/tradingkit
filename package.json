@@ -1,6 +1,6 @@
 {
   "name": "tradingkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency TypeScript toolkit for trading journals: PnL per instrument (forex, CFDs, futures), FIFO fill pairing, scaled-entry grouping, market sessions, NYSE holidays and MetaTrader statement parsing.",
   "keywords": [
     "trading",

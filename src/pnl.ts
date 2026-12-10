@@ -379,13 +379,16 @@ export function getInstrumentSpec(symbol: string): { lotValue: number; pipSize: 
   const lotValue = futuresSpec ? futuresSpec.tickValue / futuresSpec.tickSize : getLotMultiplier(symbol);
 
   // Display granularity for the SL-pips readout (does not affect lot sizing).
-  // Metals are tested first: XAUUSD and XAGUSD are 6 characters and contain
-  // USD, so the loose forex test below would claim them with a 0.0001 pip.
+  // Metals are tested first: XAUUSD, XAGUSD, XPTUSD and XPDUSD are 6 characters
+  // and contain USD, so the loose forex test below would claim them with a
+  // 0.0001 pip. Platinum and palladium trade like gold (USD per ounce, 100 oz
+  // lot), so they share its 0.01 pip.
   let pipSize = 1;
   const majorCurrencies = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
   const looksLikeForex = s.length === 6 && majorCurrencies.some((c) => s.includes(c));
   if (s.startsWith("XAU") || s === "GOLD") pipSize = 0.01;
   else if (s.startsWith("XAG") || s === "SILVER") pipSize = 0.001;
+  else if (s.startsWith("XPT") || s === "PLATINUM" || s.startsWith("XPD") || s === "PALLADIUM") pipSize = 0.01;
   else if (looksLikeForex) pipSize = s.includes("JPY") ? 0.01 : 0.0001;
 
   return { lotValue, pipSize };
