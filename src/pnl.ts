@@ -18,6 +18,23 @@ import { getFuturesSpecs } from "./futures.js";
 export type Direction = "LONG" | "SHORT";
 
 /**
+ * Troy ounces in one lot of a spot metal, by its ISO 4217 code. The contract
+ * size does not depend on the currency the metal is quoted in.
+ */
+const METAL_LOT_OZ = new Map([["XAU", 100], ["XAG", 5000], ["XPT", 100], ["XPD", 100]]);
+const METAL_QUOTES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+
+/**
+ * Lot size of a spot metal written as metal plus a major quote currency
+ * (XAUJPY, XAGCHF, XPTEUR), or null for anything else. Expects the symbol
+ * already normalised to upper-case letters and digits.
+ */
+function metalCrossLot(s: string): number | null {
+  if (s.length !== 6 || !METAL_QUOTES.includes(s.slice(3))) return null;
+  return METAL_LOT_OZ.get(s.slice(0, 3)) ?? null;
+}
+
+/**
  * Contract size of a symbol: what a move of one price unit is worth per lot,
  * in the instrument's quote currency (see getInstrumentCurrency).
  *
@@ -36,6 +53,13 @@ function resolveLotMultiplier(symbol: string): number | null {
     return 100;       // 1 lot = 100 troy oz
   if (s === "XPDUSD" || s === "PALLADIUM")
     return 100;
+  // Every other metal quoted in a major currency (XAUJPY, XAGCHF, XPTEUR ...)
+  // is the same contract priced in another currency. Without this check the
+  // six-letter forex fallback below took them for currency pairs and booked
+  // 100000 per lot: 1000x too much for gold, platinum and palladium, 20x for
+  // silver. getInstrumentCurrency names the quote currency to convert from.
+  const metalLot = metalCrossLot(s);
+  if (metalLot !== null) return metalLot;
 
   // ── Energy ───────────────────────────────────────────────────────────────
   if (s === "USOIL" || s === "WTI" || s === "CL" || s === "CRUDE")
@@ -179,6 +203,10 @@ export function getInstrumentCurrency(symbol: string): string {
   if (s === "XAUGBP") return "GBP";
   if (["XAUUSD", "GOLD", "XAGUSD", "SILVER", "XPTUSD", "PLATINUM", "XPDUSD", "PALLADIUM"].includes(s))
     return "USD";
+  // The other metal crosses getLotMultiplier prices (XAUJPY, XAGCHF ...) are
+  // quoted in their last three letters. The pair rule below says the same, but
+  // it is written for forex and must not be what keeps them off USD.
+  if (metalCrossLot(s) !== null) return s.slice(3);
 
   // ── Energy: WTI, Brent and Henry Hub all settle in USD ───────────────────
   if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG"].includes(s))

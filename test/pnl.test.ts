@@ -66,6 +66,40 @@ describe("calcPnl - instrument multipliers", () => {
   });
 });
 
+describe("calcPnl - metal crosses use the metal lot, not the forex lot", () => {
+  // Only XAUUSD/XAUEUR/XAUGBP, XAGUSD/XAGEUR, XPTUSD and XPDUSD were listed.
+  // Every other metal cross fell through to the six-letter forex fallback and
+  // booked 100000 per lot: 1000x too much for gold, platinum and palladium,
+  // 20x for silver (calcPnl("XAUCHF", "LONG", 2000, 2001, 1) was 100000).
+  const MAJORS = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+
+  it("books gold, platinum and palladium at 100 oz per lot in every major quote", () => {
+    for (const metal of ["XAU", "XPT", "XPD"]) {
+      for (const quote of MAJORS) {
+        expect(calcPnl(metal + quote, "LONG", 2000, 2001, 1)).toBe(100);
+      }
+    }
+  });
+
+  it("books silver at 5000 oz per lot in every major quote", () => {
+    for (const quote of MAJORS) {
+      expect(calcPnl("XAG" + quote, "SHORT", 31, 30, 1)).toBe(5000);
+    }
+  });
+
+  it("normalises broker spellings like every other symbol", () => {
+    expect(calcPnl("xau/chf", "LONG", 2000, 2001, 1)).toBe(100);
+    expect(calcPnl("XAG-JPY", "LONG", 4500, 4501, 1)).toBe(5000);
+  });
+
+  it("keeps the gross in the quote currency, for the caller to convert", () => {
+    expect(calcGrossWithCurrency("XAUCHF", "LONG", 2000, 2001, 1)).toEqual({ gross: 100, currency: "CHF" });
+    expect(calcGrossWithCurrency("XAGJPY", "LONG", 4500, 4501, 1)).toEqual({ gross: 5000, currency: "JPY" });
+    expect(getSettlementCurrency("XPTAUD")).toBe("AUD");
+    expect(getInstrumentCurrency("XPDCAD")).toBe("CAD");
+  });
+});
+
 describe("calcFuturesPnl", () => {
   it("calculates LONG futures profit correctly", () => {
     // ES: tickSize=0.25, tickValue=12.50 USD, so 4 ticks * 12.50 = 50 USD
@@ -321,6 +355,20 @@ describe("isKnownInstrument", () => {
     for (const s of ["USDSEK", "EURTRY", "XAUUSDC", "BANANA", ""]) {
       expect(isKnownInstrument(s)).toBe(false);
     }
+  });
+
+  it("knows the metal crosses, priced as metal and quoted in the last three letters", () => {
+    // They used to resolve through the forex fallback (100000 per lot), which
+    // rejected them here and booked them 1000x (gold) or 20x (silver) too large.
+    for (const s of ["XAUJPY", "XAUCHF", "XAGGBP", "XPTEUR", "XPDNZD"]) {
+      expect(isKnownInstrument(s)).toBe(true);
+    }
+    expect(getInstrumentSpec("XAUAUD").lotValue).toBe(100);
+    expect(getInstrumentSpec("XAGCAD").lotValue).toBe(5000);
+    expect(getInstrumentCurrency("XAUCHF")).toBe("CHF");
+    expect(getInstrumentCurrency("XAGJPY")).toBe("JPY");
+    // Only the eight majors: a metal in any other currency stays unknown.
+    expect(isKnownInstrument("XAUTRY")).toBe(false);
   });
 
   it("keeps getLotMultiplier's default of 1 for unknown symbols", () => {
