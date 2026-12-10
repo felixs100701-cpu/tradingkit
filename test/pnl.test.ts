@@ -340,6 +340,18 @@ describe("getInstrumentSpec", () => {
     expect(getInstrumentSpec("USDJPY")).toEqual({ lotValue: 100000, pipSize: 0.01 });
     expect(getInstrumentSpec("GOLD")).toEqual({ lotValue: 100, pipSize: 0.01 });
   });
+
+  it("gives gold and silver their metal pip, not the forex 0.0001", () => {
+    // XAUUSD and XAGUSD are 6 characters and contain USD, so a loose forex
+    // test would claim them: a gold stop would read 100x (silver 10x) too many
+    // pips. lotValue is unaffected.
+    for (const s of ["XAUUSD", "XAUEUR", "XAUGBP"]) {
+      expect(getInstrumentSpec(s)).toEqual({ lotValue: 100, pipSize: 0.01 });
+    }
+    for (const s of ["XAGUSD", "XAGEUR"]) {
+      expect(getInstrumentSpec(s)).toEqual({ lotValue: 5000, pipSize: 0.001 });
+    }
+  });
 });
 
 describe("MT5 netting: a positive (carry) swap adds to pnl and is NOT a fee", () => {
