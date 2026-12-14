@@ -117,6 +117,35 @@ describe("calcPnl - spot energy pairs use the energy lot, not the forex lot", ()
   });
 });
 
+describe("calcPnl - broker energy spellings use their own lot, not a fallback", () => {
+  // USOUSD, UKOUSD, WTIUSD and BCOUSD fell into the same forex fallback (100000
+  // per lot). FTMO's USOIL.cash, UKOIL.cash and NATGAS.cash matched nothing and
+  // counted as 1 per point.
+  it("books USOUSD and UKOUSD at 100 barrels, WTIUSD and BCOUSD at 1000", () => {
+    expect(calcPnl("USOUSD", "LONG", 80, 81, 1)).toBe(100);
+    expect(calcPnl("UKOUSD", "SHORT", 84, 83, 0.5)).toBe(50);
+    expect(calcPnl("WTIUSD", "LONG", 80, 81, 1)).toBe(1000);
+    expect(calcPnl("BCOUSD", "SHORT", 84, 83, 0.5)).toBe(500);
+  });
+
+  it("books the FTMO cash CFDs at their own size, a tenth of the plain spellings", () => {
+    expect(calcPnl("USOIL.cash", "LONG", 80, 81, 1)).toBe(100);
+    expect(calcPnl("UKOIL.cash", "SHORT", 84, 83, 0.5)).toBe(50);
+    expect(calcPnl("NATGAS.cash", "LONG", 3, 4, 1)).toBe(1000);
+    expect(calcPnl("UKOIL", "LONG", 84, 85, 1)).toBe(1000);
+    expect(calcPnl("NATGAS", "LONG", 3, 4, 1)).toBe(10000);
+  });
+
+  it("keeps the gross in USD", () => {
+    for (const [symbol, lot] of [
+      ["USOUSD", 100], ["UKOUSD", 100], ["WTIUSD", 1000], ["BCOUSD", 1000],
+      ["USOIL.cash", 100], ["UKOIL.cash", 100], ["NATGAS.cash", 1000],
+    ] as const) {
+      expect(calcGrossWithCurrency(symbol, "LONG", 80, 81, 1)).toEqual({ gross: lot, currency: "USD" });
+    }
+  });
+});
+
 describe("calcFuturesPnl", () => {
   it("calculates LONG futures profit correctly", () => {
     // ES: tickSize=0.25, tickValue=12.50 USD, so 4 ticks * 12.50 = 50 USD
@@ -396,6 +425,14 @@ describe("isKnownInstrument", () => {
     }
     expect(getInstrumentSpec("XTIUSD").lotValue).toBe(100);
     expect(getInstrumentSpec("XNGUSD").lotValue).toBe(10000);
+  });
+
+  it("knows the other broker spellings of oil and gas, each with its own lot", () => {
+    for (const s of ["USOUSD", "UKOUSD", "WTIUSD", "BCOUSD", "USOIL.cash", "UKOIL.cash", "NATGAS.cash"]) {
+      expect(isKnownInstrument(s)).toBe(true);
+    }
+    expect(getInstrumentSpec("WTIUSD").lotValue).toBe(1000);
+    expect(getInstrumentSpec("USOIL.cash").lotValue).toBe(100);
   });
 
   it("keeps getLotMultiplier's default of 1 for unknown symbols", () => {

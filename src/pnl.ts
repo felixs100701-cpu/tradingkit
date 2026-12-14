@@ -76,6 +76,21 @@ function resolveLotMultiplier(symbol: string): number | null {
     return 100;       // 1 lot = 100 barrels
   if (s === "XNGUSD")
     return 10000;     // 1 lot = 10,000 MMBtu
+  // USOUSD and UKOUSD fell into the same fallback. 100 barrels on the symbol
+  // pages of FundedNext and Eightcap (Bybit and Bitget list 1,000).
+  if (s === "USOUSD" || s === "UKOUSD")
+    return 100;
+  // So did WTIUSD and BCOUSD, but those are the 1,000-barrel contract: WTIUSD at
+  // XBTFX and GoFX, BCOUSD at OANDA on MT5 and TradingView (100 on OANDA's MT4).
+  if (s === "WTIUSD" || s === "BCOUSD")
+    return 1000;
+  // FTMO's cash CFDs, source: https://ftmo.com/en/symbols/. The suffix stays on
+  // here, unlike in getInstrumentCurrency: the contract is a tenth of the plain
+  // USOIL, UKOIL and NATGAS above. Unlisted, they counted as 1 per point.
+  if (s === "USOILCASH" || s === "UKOILCASH")
+    return 100;       // 1 lot = 100 barrels
+  if (s === "NATGASCASH")
+    return 1000;      // 1 lot = 1,000 MMBtu
 
   // ── Indices (CFD - FTMO MT5 contract sizes) ──────────────────────────────
   // Formula: PnL = price_diff × lots × contract_size
@@ -218,7 +233,7 @@ export function getInstrumentCurrency(symbol: string): string {
 
   // ── Energy: WTI, Brent and Henry Hub all settle in USD ───────────────────
   if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG",
-       "XTIUSD", "XBRUSD", "XNGUSD"].includes(s))
+       "XTIUSD", "XBRUSD", "XNGUSD", "USOUSD", "UKOUSD", "WTIUSD", "BCOUSD"].includes(s))
     return "USD";
 
   // ── Indices: the currency the contract size is quoted in ─────────────────
