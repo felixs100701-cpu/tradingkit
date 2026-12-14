@@ -64,8 +64,10 @@ Good to know:
   up to you. A gross from `grossDirectionalPnl` is in
   `getInstrumentCurrency(symbol)` instead; the two differ for USD-base pairs
   such as USDJPY, which `calcPnl` already returns in USD.
-- **CFD contract sizes** follow FTMO's published MT5 symbol specifications.
-  Brokers differ, so compare them with your broker's symbol specification.
+- **CFD contract sizes** follow FTMO's published MT5 symbol specifications,
+  except for oil and gas, where the size depends on the spelling: `USOIL` is
+  1,000 barrels a lot, `XTIUSD` is 100. Brokers differ, so compare them with
+  your broker's symbol specification.
 - **Unknown symbols** get a multiplier of 1. Call `isKnownInstrument()` before
   you show a value per point to anyone.
 - **Cent accounts.** `XAUUSDc` is priced differently from `XAUUSD`. Pass the

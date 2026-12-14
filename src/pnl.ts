@@ -68,6 +68,14 @@ function resolveLotMultiplier(symbol: string): number | null {
     return 1000;
   if (s === "NATGAS" || s === "NG")
     return 10000;     // 1 lot = 10,000 MMBtu
+  // The spot spellings are a contract of their own: oil is 100 barrels a lot,
+  // not the 1,000 above. Source: IC Markets commodity sheet (XTI and XBR 100,
+  // XNG 10,000), same for oil at TMGM; EC Markets is the exception with 1,000.
+  // Unlisted, the six-letter forex fallback below booked them at 100000 per lot.
+  if (s === "XTIUSD" || s === "XBRUSD")
+    return 100;       // 1 lot = 100 barrels
+  if (s === "XNGUSD")
+    return 10000;     // 1 lot = 10,000 MMBtu
 
   // ── Indices (CFD - FTMO MT5 contract sizes) ──────────────────────────────
   // Formula: PnL = price_diff × lots × contract_size
@@ -209,7 +217,8 @@ export function getInstrumentCurrency(symbol: string): string {
   if (metalCrossLot(s) !== null) return s.slice(3);
 
   // ── Energy: WTI, Brent and Henry Hub all settle in USD ───────────────────
-  if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG"].includes(s))
+  if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG",
+       "XTIUSD", "XBRUSD", "XNGUSD"].includes(s))
     return "USD";
 
   // ── Indices: the currency the contract size is quoted in ─────────────────

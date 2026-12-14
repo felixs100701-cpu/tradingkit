@@ -100,6 +100,23 @@ describe("calcPnl - metal crosses use the metal lot, not the forex lot", () => {
   });
 });
 
+describe("calcPnl - spot energy pairs use the energy lot, not the forex lot", () => {
+  // XTIUSD, XBRUSD and XNGUSD were not listed, so the six-letter forex fallback
+  // booked them at 100000 per lot: 1000x too much for oil, 10x for natural gas.
+  it("books oil at 100 barrels and natural gas at 10000 MMBtu per lot", () => {
+    expect(calcPnl("XTIUSD", "LONG", 80, 81, 1)).toBe(100);
+    expect(calcPnl("XBRUSD", "SHORT", 84, 83, 0.5)).toBe(50);
+    expect(calcPnl("XNGUSD", "LONG", 3, 4, 1)).toBe(10000);
+    expect(calcPnl("xti/usd", "LONG", 80, 81, 1)).toBe(100);
+  });
+
+  it("keeps the gross in USD", () => {
+    expect(calcGrossWithCurrency("XTIUSD", "LONG", 80, 81, 1)).toEqual({ gross: 100, currency: "USD" });
+    expect(calcGrossWithCurrency("XBRUSD", "LONG", 84, 85, 1)).toEqual({ gross: 100, currency: "USD" });
+    expect(calcGrossWithCurrency("XNGUSD", "LONG", 3, 4, 1)).toEqual({ gross: 10000, currency: "USD" });
+  });
+});
+
 describe("calcFuturesPnl", () => {
   it("calculates LONG futures profit correctly", () => {
     // ES: tickSize=0.25, tickValue=12.50 USD, so 4 ticks * 12.50 = 50 USD
@@ -369,6 +386,16 @@ describe("isKnownInstrument", () => {
     expect(getInstrumentCurrency("XAGJPY")).toBe("JPY");
     // Only the eight majors: a metal in any other currency stays unknown.
     expect(isKnownInstrument("XAUTRY")).toBe(false);
+  });
+
+  it("knows the spot energy pairs, priced per barrel and per MMBtu", () => {
+    // Same fallback as the metal crosses: 100000 per lot, and rejected here.
+    for (const s of ["XTIUSD", "XBRUSD", "XNGUSD"]) {
+      expect(isKnownInstrument(s)).toBe(true);
+      expect(getInstrumentCurrency(s)).toBe("USD");
+    }
+    expect(getInstrumentSpec("XTIUSD").lotValue).toBe(100);
+    expect(getInstrumentSpec("XNGUSD").lotValue).toBe(10000);
   });
 
   it("keeps getLotMultiplier's default of 1 for unknown symbols", () => {
