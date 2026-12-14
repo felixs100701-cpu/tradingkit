@@ -2,11 +2,13 @@
  * PnL per instrument type: forex, metals, energy, CFD indices, crypto, single
  * stocks and exchange-traded futures.
  *
- * CFD contract sizes follow FTMO's MT5 symbol specifications
- * (https://ftmo.com/en/trading-instruments/). Other brokers can use different
- * contract sizes for the same CFD name, so compare them with your broker's
- * symbol specification. Exchange-traded futures are priced with the tick
- * table in futures.ts.
+ * CFD contract sizes of indices, metals and energy follow FTMO's MT5 symbol
+ * specifications (https://ftmo.com/en/symbols/) for FTMO's own names. The same
+ * market under another name can be another contract (UK100.cash 1 per point,
+ * UK100 10), and most coins count as 1 a lot even where FTMO lists more. Other
+ * brokers can differ as well, so compare the sizes with your broker's symbol
+ * specification. Exchange-traded futures are priced with the tick table in
+ * futures.ts.
  *
  * Everything here is synchronous and never converts between currencies:
  * getSettlementCurrency() and getInstrumentCurrency() tell you which currency
@@ -90,6 +92,10 @@ function resolveLotMultiplier(symbol: string): number | null {
   // silver. getInstrumentCurrency names the quote currency to convert from.
   const metalLot = metalCrossLot(s);
   if (metalLot !== null) return metalLot;
+  // Copper is FTMO's XCU/USD, source: https://ftmo.com/en/symbols/. OANDA trades
+  // the same name at 25,000 lb, so isKnownInstrument does not vouch for it.
+  if (s === "XCUUSD")
+    return 100;
 
   // ── Energy ───────────────────────────────────────────────────────────────
   if (s === "USOIL" || s === "WTI" || s === "CL" || s === "CRUDE")
@@ -133,6 +139,15 @@ function resolveLotMultiplier(symbol: string): number | null {
   // ── Indices (CFD - FTMO MT5 contract sizes) ──────────────────────────────
   // Formula: PnL = price_diff × lots × contract_size
   // Source: FTMO MT5 symbol specifications (verified from MT5 app)
+  // FTMO's cash CFDs carry a size of their own, source:
+  // https://ftmo.com/en/symbols/. They used to share the lists of the plain
+  // names below, which booked them 10x too large; DXY.cash was not listed.
+  if (["UK100CASH", "FRA40CASH", "EU50CASH", "AUS200CASH", "HK50CASH"].includes(s))
+    return 1;
+  if (s === "JP225CASH")
+    return 10;
+  if (s === "DXYCASH")
+    return 100;
   // US Indices - FTMO uses contract size 1 for all US indices
   if (["NAS100", "US100", "NASDAQ", "NDX", "NQ", "NAS100CASH", "US100CASH"].includes(s))
     return 1;         // FTMO MT5: contract size 1 → 1 lot, 1pt = $1
@@ -147,11 +162,11 @@ function resolveLotMultiplier(symbol: string): number | null {
   // European Indices
   if (["GER40", "DAX", "DAX40", "DE40", "GER30", "GER40CASH"].includes(s))
     return 1;         // contract size 1, quoted in EUR
-  if (["UK100", "FTSE", "FTSE100", "UK100CASH"].includes(s))
+  if (["UK100", "FTSE", "FTSE100"].includes(s))
     return 10;        // contract size 10 (GBP)
-  if (["FRA40", "CAC40", "CAC", "FRA40CASH"].includes(s))
+  if (["FRA40", "CAC40", "CAC"].includes(s))
     return 10;        // contract size 10 (EUR)
-  if (["EU50", "EURO50", "EUSTX50", "EU50CASH"].includes(s))
+  if (["EU50", "EURO50", "EUSTX50"].includes(s))
     return 10;
   if (["SPA35", "IBEX35"].includes(s))
     return 10;
@@ -160,11 +175,11 @@ function resolveLotMultiplier(symbol: string): number | null {
   if (["SUI20", "SMI"].includes(s))
     return 10;
   // Asian / Other Indices
-  if (["JPN225", "NIKKEI", "NI225", "JP225CASH"].includes(s))
+  if (["JPN225", "NIKKEI", "NI225"].includes(s))
     return 100;       // contract size 100 (JPY) - use 100 as approx
-  if (["AUS200", "ASX200", "AUS200CASH"].includes(s))
+  if (["AUS200", "ASX200"].includes(s))
     return 10;
-  if (["HK50", "HSI", "HK50CASH"].includes(s))
+  if (["HK50", "HSI"].includes(s))
     return 10;
   if (["CHN50", "CN50"].includes(s))
     return 10;
@@ -217,12 +232,13 @@ export function isKnownInstrument(symbol: string): boolean {
   if (getFuturesSpecs(symbol)) return true;
   const raw = resolveLotMultiplier(symbol);
   if (raw === null) return false;
-  // 100000 comes from the forex arm or from FTMO's coins, and of those only a
-  // pair of two majors is a fact to state. An exotic ("USDSEK") falls through
-  // getInstrumentCurrency's quote gate to a bogus "USD", and the coins carry
-  // FTMO's lot only. Every other explicit branch is unaffected.
-  if (raw !== 100000) return true;
   const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  // 100000 comes from the forex arm or from FTMO's coins, and of those only a
+  // pair of two majors is stated as a fact. Exotics (USDSEK) are priced but not
+  // vouched for, and the coins, like XCUUSD, carry FTMO's lot only. Every other
+  // explicit branch is unaffected.
+  if (s === "XCUUSD") return false;
+  if (raw !== 100000) return true;
   return s.length === 6 && MAJORS.includes(s.slice(0, 3)) && MAJORS.includes(s.slice(3));
 }
 
@@ -240,7 +256,8 @@ export function isKnownInstrument(symbol: string): boolean {
  * USD-base forex pairs.
  *
  * The groups below follow the same order as resolveLotMultiplier, so the two
- * tables stay easy to compare.
+ * tables stay easy to compare. Names it prices by its default of 1 (SPN35, N25,
+ * the stocks) appear only here.
  */
 export function getInstrumentCurrency(symbol: string): string {
   // Exchange-traded futures carry their settlement currency in their spec
@@ -281,6 +298,8 @@ export function getInstrumentCurrency(symbol: string): string {
   if (["FRA40", "CAC40", "CAC"].includes(s)) return "EUR";
   if (["EU50", "EURO50", "EUSTX50"].includes(s)) return "EUR";
   if (["SPA35", "IBEX35"].includes(s)) return "EUR";
+  // FTMO's Spain 35 and Netherlands 25, 1 per point.
+  if (["SPN35", "N25"].includes(s)) return "EUR";
   if (["ITA40", "FTMIB"].includes(s)) return "EUR";
   if (["SUI20", "SMI"].includes(s)) return "CHF";
   if (["JPN225", "NIKKEI", "NI225", "JP225"].includes(s)) return "JPY";
@@ -288,15 +307,23 @@ export function getInstrumentCurrency(symbol: string): string {
   if (["HK50", "HSI"].includes(s)) return "HKD";
   // US indices, VIX and the USD-quoted China A50 CFD need no conversion.
 
-  // ── Anything quoted as a 6-character PAIR ────────────────────────────────
-  // Forex (EURGBP -> GBP) and crypto in a non-USD quote (BTCEUR -> EUR): both
-  // are "base+quote", and grossDirectionalPnl books them in the QUOTE currency.
-  // Gated on the quote actually being a currency so XAUUSD-style symbols that
-  // already fell through above cannot reach here with a bogus 3-letter tail.
-  const QUOTES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
-  if (s.length === 6 && QUOTES.includes(s.slice(3))) return s.slice(3);
+  // ── FTMO's European stock CFDs, source: https://ftmo.com/en/symbols/ ─────
+  // One share per lot, so the default of 1 already prices them. SAN and TTE are
+  // the euro listings FTMO offers, not the US ADRs of the same ticker.
+  if (["ADSGN", "AIRF", "ALVG", "BAYGN", "DBKGN", "IBE", "LVMH", "SAN", "SIEGN",
+       "VOWGP", "TTE", "BMW", "MBG"].includes(s))
+    return "EUR";
 
-  // Single stocks, unknown symbols: USD (conversion is a no-op).
+  // ── Anything quoted as a 6-character PAIR ────────────────────────────────
+  // Forex (EURGBP -> GBP, EURNOK -> NOK) and crypto in a non-USD quote (BTCEUR
+  // -> EUR): both are "base+quote", and grossDirectionalPnl books them in the
+  // QUOTE currency. Gated on the quote actually being a currency so XAUUSD-style
+  // symbols that already fell through above cannot reach here with a bogus
+  // 3-letter tail. Only the majors used to count as one, so an exotic pair was
+  // reported as USD: one lot of EURNOK over 0.01 is 1,000 NOK, not 1,000 USD.
+  if (isCurrencyPair(s) || (s.length === 6 && MAJORS.includes(s.slice(3)))) return s.slice(3);
+
+  // Other single stocks, unknown symbols: USD (conversion is a no-op).
   return "USD";
 }
 
@@ -315,14 +342,15 @@ export function getInstrumentCurrency(symbol: string): string {
 export function getSettlementCurrency(symbol: string): string {
   const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (s.length === 6 && s.startsWith("USD") && getLotMultiplier(s) === 100000) return "USD";
-  return getInstrumentCurrency(s);
+  // "FDAX 12-26" is a Eurex contract only as written, "FDAX1226" is unknown.
+  return getInstrumentCurrency(getFuturesSpecs(symbol) ? symbol : s);
 }
 
 /**
  * PnL in the instrument's SETTLEMENT currency (see getSettlementCurrency), net
  * of `fees`. For a USD-settling instrument on a USD account that is already
- * the account currency; for an EUR/GBP/JPY/CHF/AUD/HKD instrument convert it
- * before booking, or e.g. EUR 584.95 is booked as USD 584.95.
+ * the account currency; for any other (EUR, JPY, NOK ...) convert it before
+ * booking, or e.g. EUR 584.95 is booked as USD 584.95.
  *
  * Exchange-traded futures roots (NQ, ES, MNQ, CL, ...) are priced with their
  * tick value. Non-USD futures (Eurex FDAX, FESX, ...) are NOT: they fall

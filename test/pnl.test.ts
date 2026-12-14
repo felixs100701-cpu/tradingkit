@@ -175,6 +175,27 @@ describe("calcPnl - only two real currencies make a forex pair", () => {
   });
 });
 
+describe("calcPnl - FTMO cash indices and copper use the size FTMO publishes", () => {
+  // UK100.cash and the others shared the list of the plain name and booked 10x
+  // too much. DXY.cash and XCU/USD matched nothing and counted as 1 per point.
+  it("books one per point, ten for Japan, 100 for the dollar index and copper", () => {
+    for (const [symbol, lot, currency] of [
+      ["UK100.cash", 1, "GBP"], ["FRA40.cash", 1, "EUR"], ["EU50.cash", 1, "EUR"],
+      ["AUS200.cash", 1, "AUD"], ["HK50.cash", 1, "HKD"], ["JP225.cash", 10, "JPY"],
+      ["DXY.cash", 100, "USD"], ["XCU/USD", 100, "USD"],
+    ] as const) {
+      expect(calcGrossWithCurrency(symbol, "LONG", 100, 101, 1)).toEqual({ gross: lot, currency });
+    }
+  });
+
+  it("leaves the plain index names where they were", () => {
+    for (const s of ["UK100", "FRA40", "EU50", "AUS200", "HK50"]) {
+      expect(getLotMultiplier(s)).toBe(10);
+    }
+    expect(getLotMultiplier("JPN225")).toBe(100);
+  });
+});
+
 describe("calcFuturesPnl", () => {
   it("calculates LONG futures profit correctly", () => {
     // ES: tickSize=0.25, tickValue=12.50 USD, so 4 ticks * 12.50 = 50 USD
@@ -295,6 +316,31 @@ describe("getSettlementCurrency - the currency calcPnl actually returns", () => 
     expect(getSettlementCurrency("AUDNZD")).toBe("NZD");
   });
 
+  it("names the quote currency of an exotic pair too, instead of USD", () => {
+    // Only the eight majors counted as a quote. One lot of EURNOK over 0.01 is
+    // 1000 NOK, about 100 USD, and was reported as 1000 USD.
+    for (const s of ["EUR/NOK", "EUR/CZK", "EUR/HUF", "EUR/PLN", "EURSEK", "EURTRY", "GBPNOK"]) {
+      expect(getSettlementCurrency(s)).toBe(s.slice(-3));
+    }
+    const r = calcGrossWithCurrency("EURNOK", "LONG", 11.5, 11.51, 1);
+    expect(r.gross).toBeCloseTo(1000, 6);
+    expect(r.currency).toBe("NOK");
+  });
+
+  it("reads a Eurex contract written with a space or a dash", () => {
+    // Stripped to FDAX1226 it was no contract any more and counted as USD.
+    expect(getSettlementCurrency("FDAX 12-26")).toBe("EUR");
+    expect(getSettlementCurrency("FSMI 12-26")).toBe("CHF");
+    expect(getSettlementCurrency("fdaxz6")).toBe("EUR");
+  });
+
+  it("marks the FTMO indices and stocks that are quoted in EUR", () => {
+    for (const s of ["SPN35.cash", "N25.cash", "ADSGn", "AIRF", "ALVG", "BAYGn", "DBKGn", "IBE",
+                     "LVMH", "SAN", "SIEGn", "VOWG_p", "TTE", "BMW", "MBG"]) {
+      expect(calcGrossWithCurrency(s, "LONG", 100, 101, 1)).toEqual({ gross: 1, currency: "EUR" });
+    }
+  });
+
   it("keeps USD-BASE pairs on USD, because calcPnl already divides by the exit price", () => {
     // calcPnl's isUsdBase branch returns USD for these; claiming JPY/CHF/CAD
     // here would convert an amount that is already in USD.
@@ -315,6 +361,14 @@ describe("getSettlementCurrency - the currency calcPnl actually returns", () => 
     expect(gross).toBe(50000);
     expect(Math.round(viaCalcPnl * 100) / 100).toBe(497.51);
     expect(gross).not.toBeCloseTo(viaCalcPnl, 0);
+  });
+
+  it("holds both halves for USD-base exotics as well", () => {
+    // A grossDirectionalPnl of USDNOK is in NOK, calcPnl's result is in USD.
+    for (const quote of ["NOK", "SEK", "PLN", "ZAR", "CNH"]) {
+      expect(getInstrumentCurrency("USD" + quote)).toBe(quote);
+      expect(getSettlementCurrency("USD" + quote)).toBe("USD");
+    }
   });
 
   it("resolves broker cash-CFD suffixes and non-USD crypto quotes", () => {
@@ -422,6 +476,14 @@ describe("isKnownInstrument", () => {
     }
   });
 
+  it("knows the FTMO cash indices", () => {
+    // Most of them are 1 per point, which is also the default for an unknown
+    // symbol, so the amount alone does not show that they are listed.
+    for (const s of ["UK100.cash", "FRA40.cash", "EU50.cash", "AUS200.cash", "HK50.cash", "JP225.cash", "DXY.cash"]) {
+      expect(isKnownInstrument(s)).toBe(true);
+    }
+  });
+
   it("rejects what only LOOKS priceable", () => {
     // The forex arm prices exotics too, but only a pair of two majors is stated
     // as a fact. The cent-account suffix is excluded for the reason documented
@@ -431,6 +493,8 @@ describe("isKnownInstrument", () => {
     }
     // FTMO's lot for XLMUSD is 100,000, FundedNext's is 100: no fact to state.
     expect(isKnownInstrument("XLMUSD")).toBe(false);
+    // Same for copper: 100 at FTMO, 25,000 lb at OANDA.
+    expect(isKnownInstrument("XCU/USD")).toBe(false);
   });
 
   it("knows the metal crosses, priced as metal and quoted in the last three letters", () => {
