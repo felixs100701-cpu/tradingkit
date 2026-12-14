@@ -22,7 +22,7 @@ export type Direction = "LONG" | "SHORT";
  * size does not depend on the currency the metal is quoted in.
  */
 const METAL_LOT_OZ = new Map([["XAU", 100], ["XAG", 5000], ["XPT", 100], ["XPD", 100]]);
-const METAL_QUOTES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+const MAJORS = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
 
 /**
  * Lot size of a spot metal written as metal plus a major quote currency
@@ -30,8 +30,38 @@ const METAL_QUOTES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
  * already normalised to upper-case letters and digits.
  */
 function metalCrossLot(s: string): number | null {
-  if (s.length !== 6 || !METAL_QUOTES.includes(s.slice(3))) return null;
+  if (s.length !== 6 || !MAJORS.includes(s.slice(3))) return null;
   return METAL_LOT_OZ.get(s.slice(0, 3)) ?? null;
+}
+
+/**
+ * Every currency in ISO 4217 (list one of 2026-09-17, https://www.six-group.com)
+ * without its metal, fund and test codes, plus CNH, the offshore yuan brokers
+ * quote, and HRK and BGN, which the euro replaced but older trades still carry.
+ */
+const CURRENCIES = new Set((
+  "AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BHD BIF BMD BND BOB BRL BSD BTN " +
+  "BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB " +
+  "EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR " +
+  "ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD " +
+  "MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR " +
+  "PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE " +
+  "SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU " +
+  "UZS VED VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG " +
+  "CNH HRK BGN"
+).split(" "));
+
+/**
+ * Whether a symbol is a currency pair: two currencies, one of them a major.
+ * Expects the symbol already normalised to upper-case letters and digits.
+ *
+ * Any six letters containing a major used to count, so every coin, oil and gas
+ * name quoted in dollars got the forex lot until someone listed it.
+ */
+function isCurrencyPair(s: string): boolean {
+  const base = s.slice(0, 3);
+  const quote = s.slice(3);
+  return CURRENCIES.has(base) && CURRENCIES.has(quote) && (MAJORS.includes(base) || MAJORS.includes(quote));
 }
 
 /**
@@ -54,8 +84,8 @@ function resolveLotMultiplier(symbol: string): number | null {
   if (s === "XPDUSD" || s === "PALLADIUM")
     return 100;
   // Every other metal quoted in a major currency (XAUJPY, XAGCHF, XPTEUR ...)
-  // is the same contract priced in another currency. Without this check the
-  // six-letter forex fallback below took them for currency pairs and booked
+  // is the same contract priced in another currency. Before this check the old
+  // forex rule (see isCurrencyPair) took them for currency pairs and booked
   // 100000 per lot: 1000x too much for gold, platinum and palladium, 20x for
   // silver. getInstrumentCurrency names the quote currency to convert from.
   const metalLot = metalCrossLot(s);
@@ -71,19 +101,25 @@ function resolveLotMultiplier(symbol: string): number | null {
   // The spot spellings are a contract of their own: oil is 100 barrels a lot,
   // not the 1,000 above. Source: IC Markets commodity sheet (XTI and XBR 100,
   // XNG 10,000), same for oil at TMGM; EC Markets is the exception with 1,000.
-  // Unlisted, the six-letter forex fallback below booked them at 100000 per lot.
+  // Unlisted, the old forex rule booked them at 100000 per lot.
   if (s === "XTIUSD" || s === "XBRUSD")
     return 100;       // 1 lot = 100 barrels
   if (s === "XNGUSD")
     return 10000;     // 1 lot = 10,000 MMBtu
-  // USOUSD and UKOUSD fell into the same fallback. 100 barrels on the symbol
+  // USOUSD and UKOUSD fell under the same rule. 100 barrels on the symbol
   // pages of FundedNext and Eightcap (Bybit and Bitget list 1,000).
   if (s === "USOUSD" || s === "UKOUSD")
     return 100;
   // So did WTIUSD and BCOUSD, but those are the 1,000-barrel contract: WTIUSD at
   // XBTFX and GoFX, BCOUSD at OANDA on MT5 and TradingView (100 on OANDA's MT4).
-  if (s === "WTIUSD" || s === "BCOUSD")
+  // BRNUSD (XBTFX, GoFX) and WTICOUSD (OANDA) are their counterparts on the same
+  // pages, at the same sizes.
+  if (s === "WTIUSD" || s === "BCOUSD" || s === "BRNUSD" || s === "WTICOUSD")
     return 1000;
+  // Natural gas on those pages: NGCUSD at XBTFX and GoFX, NATGASUSD at OANDA on
+  // MT5 and TradingView (2,500 on OANDA's MT4).
+  if (s === "NGCUSD" || s === "NATGASUSD")
+    return 10000;     // 1 lot = 10,000 MMBtu
   // FTMO's cash CFDs, source: https://ftmo.com/en/symbols/. The suffix stays on
   // here, unlike in getInstrumentCurrency: the contract is a tenth of the plain
   // USOIL, UKOIL and NATGAS above. Unlisted, they counted as 1 per point.
@@ -91,6 +127,8 @@ function resolveLotMultiplier(symbol: string): number | null {
     return 100;       // 1 lot = 100 barrels
   if (s === "NATGASCASH")
     return 1000;      // 1 lot = 1,000 MMBtu
+  if (s === "HEATOILC")
+    return 100;       // HEATOIL.c, contract size 100
 
   // ── Indices (CFD - FTMO MT5 contract sizes) ──────────────────────────────
   // Formula: PnL = price_diff × lots × contract_size
@@ -142,6 +180,11 @@ function resolveLotMultiplier(symbol: string): number | null {
   if (s.startsWith("LTC"))  return 1;
   if (s.startsWith("AVAX")) return 1;
   if (s.startsWith("LINK")) return 1;
+  // FTMO's 100,000-coin lots, source: https://ftmo.com/en/symbols/. The old forex
+  // rule hit that number by chance. Other firms size the same names differently
+  // (XLMUSD is 100 at FundedNext), so isKnownInstrument does not vouch for them.
+  if (["ALGUSD", "BARUSD", "IMXUSD", "MANUSD", "SANUSD", "XLMUSD", "XTZUSD"].includes(s))
+    return 100000;
 
   // ── Individual Stocks (1 lot = 1 share) ─────────────────────────────────
   if (["AAPL", "TSLA", "NVDA", "AMZN", "GOOGL", "GOOG", "META", "MSFT",
@@ -149,10 +192,7 @@ function resolveLotMultiplier(symbol: string): number | null {
     return 1;
 
   // ── Forex (standard lot = 100,000 units) ────────────────────────────────
-  // Only apply forex multiplier if symbol looks like a forex pair (6 chars, contains major currency)
-  const majorCurrencies = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
-  const looksLikeForex = s.length === 6 && majorCurrencies.some(c => s.includes(c));
-  if (looksLikeForex) return 100000;
+  if (isCurrencyPair(s)) return 100000;
 
   // Unknown symbol or empty: null, not 1 (see the comment above).
   return null;
@@ -177,14 +217,12 @@ export function isKnownInstrument(symbol: string): boolean {
   if (getFuturesSpecs(symbol)) return true;
   const raw = resolveLotMultiplier(symbol);
   if (raw === null) return false;
-  // The forex arm accepts ANY 6-character symbol merely CONTAINING a major
-  // currency, so "USDSEK" resolves to 100000 and then falls through
-  // getInstrumentCurrency's quote gate to a bogus "USD". 100000 is returned by
-  // that arm and by no other branch in this file, so it identifies the arm
-  // exactly; re-test it strictly. Every explicit branch is unaffected.
+  // 100000 comes from the forex arm or from FTMO's coins, and of those only a
+  // pair of two majors is a fact to state. An exotic ("USDSEK") falls through
+  // getInstrumentCurrency's quote gate to a bogus "USD", and the coins carry
+  // FTMO's lot only. Every other explicit branch is unaffected.
   if (raw !== 100000) return true;
   const s = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const MAJORS = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
   return s.length === 6 && MAJORS.includes(s.slice(0, 3)) && MAJORS.includes(s.slice(3));
 }
 
@@ -233,7 +271,8 @@ export function getInstrumentCurrency(symbol: string): string {
 
   // ── Energy: WTI, Brent and Henry Hub all settle in USD ───────────────────
   if (["USOIL", "WTI", "CL", "CRUDE", "UKOIL", "BRENT", "BRENTOIL", "NATGAS", "NG",
-       "XTIUSD", "XBRUSD", "XNGUSD", "USOUSD", "UKOUSD", "WTIUSD", "BCOUSD"].includes(s))
+       "XTIUSD", "XBRUSD", "XNGUSD", "USOUSD", "UKOUSD", "WTIUSD", "BCOUSD",
+       "BRNUSD", "WTICOUSD", "NGCUSD", "NATGASUSD", "HEATOILC"].includes(s))
     return "USD";
 
   // ── Indices: the currency the contract size is quoted in ─────────────────
@@ -403,17 +442,13 @@ export function getInstrumentSpec(symbol: string): { lotValue: number; pipSize: 
   const lotValue = futuresSpec ? futuresSpec.tickValue / futuresSpec.tickSize : getLotMultiplier(symbol);
 
   // Display granularity for the SL-pips readout (does not affect lot sizing).
-  // Metals are tested first: XAUUSD, XAGUSD, XPTUSD and XPDUSD are 6 characters
-  // and contain USD, so the loose forex test below would claim them with a
-  // 0.0001 pip. Platinum and palladium trade like gold (USD per ounce, 100 oz
-  // lot), so they share its 0.01 pip.
+  // Metals have a pip of their own. Platinum and palladium trade like gold (USD
+  // per ounce, 100 oz lot), so they share its 0.01 pip.
   let pipSize = 1;
-  const majorCurrencies = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
-  const looksLikeForex = s.length === 6 && majorCurrencies.some((c) => s.includes(c));
   if (s.startsWith("XAU") || s === "GOLD") pipSize = 0.01;
   else if (s.startsWith("XAG") || s === "SILVER") pipSize = 0.001;
   else if (s.startsWith("XPT") || s === "PLATINUM" || s.startsWith("XPD") || s === "PALLADIUM") pipSize = 0.01;
-  else if (looksLikeForex) pipSize = s.includes("JPY") ? 0.01 : 0.0001;
+  else if (isCurrencyPair(s)) pipSize = s.includes("JPY") ? 0.01 : 0.0001;
 
   return { lotValue, pipSize };
 }

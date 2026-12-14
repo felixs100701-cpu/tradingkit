@@ -136,12 +136,41 @@ describe("calcPnl - broker energy spellings use their own lot, not a fallback", 
     expect(calcPnl("NATGAS", "LONG", 3, 4, 1)).toBe(10000);
   });
 
+  it("books BRNUSD and WTICOUSD at 1000 barrels, gas at 10000 MMBtu, HEATOIL.c at 100", () => {
+    expect(calcPnl("BRNUSD", "LONG", 84, 85, 1)).toBe(1000);
+    expect(calcPnl("WTICOUSD", "SHORT", 80, 79, 0.5)).toBe(500);
+    expect(calcPnl("NGCUSD", "LONG", 3, 4, 1)).toBe(10000);
+    expect(calcPnl("NATGASUSD", "SHORT", 4, 3, 0.5)).toBe(5000);
+    expect(calcPnl("HEATOIL.c", "LONG", 80, 81, 1)).toBe(100);
+  });
+
   it("keeps the gross in USD", () => {
     for (const [symbol, lot] of [
       ["USOUSD", 100], ["UKOUSD", 100], ["WTIUSD", 1000], ["BCOUSD", 1000],
       ["USOIL.cash", 100], ["UKOIL.cash", 100], ["NATGAS.cash", 1000],
+      ["BRNUSD", 1000], ["WTICOUSD", 1000], ["NGCUSD", 10000], ["NATGASUSD", 10000], ["HEATOIL.c", 100],
     ] as const) {
       expect(calcGrossWithCurrency(symbol, "LONG", 80, 81, 1)).toEqual({ gross: lot, currency: "USD" });
+    }
+  });
+});
+
+describe("calcPnl - only two real currencies make a forex pair", () => {
+  // Six letters with a major somewhere in them used to be enough. That is how
+  // the metal and energy names above got the forex lot, and every coin with them.
+  it("takes 100000 per lot for majors and exotics, not for a coin or an index", () => {
+    for (const s of ["EURUSD", "eur/jpy", "USDSEK", "EURTRY", "USDCNH", "SGDJPY", "GBPILS", "USDTHB", "EURHRK"]) {
+      expect(getLotMultiplier(s)).toBe(100000);
+    }
+    for (const s of ["BCHUSD", "LNKUSD", "TRXEUR", "USDIDX"]) {
+      expect(getLotMultiplier(s)).toBe(1);
+    }
+    expect(calcPnl("BCHUSD", "LONG", 400, 410, 1)).toBe(10);
+  });
+
+  it("keeps the FTMO coins whose lot really is 100,000", () => {
+    for (const s of ["ALGUSD", "BARUSD", "IMXUSD", "MANUSD", "SANUSD", "XLMUSD", "XTZUSD"]) {
+      expect(calcGrossWithCurrency(s, "LONG", 1, 2, 1)).toEqual({ gross: 100000, currency: "USD" });
     }
   });
 });
@@ -394,13 +423,14 @@ describe("isKnownInstrument", () => {
   });
 
   it("rejects what only LOOKS priceable", () => {
-    // The forex arm accepts any 6-char symbol merely CONTAINING a major
-    // currency, so these resolve to 100000 and would print a bogus quote
-    // currency. The cent-account suffix is excluded for the reason documented
+    // The forex arm prices exotics too, but only a pair of two majors is stated
+    // as a fact. The cent-account suffix is excluded for the reason documented
     // in getInstrumentCurrency: its 100x scaling cancels the contract size.
     for (const s of ["USDSEK", "EURTRY", "XAUUSDC", "BANANA", ""]) {
       expect(isKnownInstrument(s)).toBe(false);
     }
+    // FTMO's lot for XLMUSD is 100,000, FundedNext's is 100: no fact to state.
+    expect(isKnownInstrument("XLMUSD")).toBe(false);
   });
 
   it("knows the metal crosses, priced as metal and quoted in the last three letters", () => {
@@ -428,10 +458,12 @@ describe("isKnownInstrument", () => {
   });
 
   it("knows the other broker spellings of oil and gas, each with its own lot", () => {
-    for (const s of ["USOUSD", "UKOUSD", "WTIUSD", "BCOUSD", "USOIL.cash", "UKOIL.cash", "NATGAS.cash"]) {
+    for (const s of ["USOUSD", "UKOUSD", "WTIUSD", "BCOUSD", "USOIL.cash", "UKOIL.cash", "NATGAS.cash",
+                     "BRNUSD", "WTICOUSD", "NGCUSD", "NATGASUSD", "HEATOIL.c"]) {
       expect(isKnownInstrument(s)).toBe(true);
     }
     expect(getInstrumentSpec("WTIUSD").lotValue).toBe(1000);
+    expect(getInstrumentSpec("NGCUSD").lotValue).toBe(10000);
     expect(getInstrumentSpec("USOIL.cash").lotValue).toBe(100);
   });
 
@@ -468,6 +500,13 @@ describe("getInstrumentSpec", () => {
     for (const s of ["XPTUSD", "PLATINUM", "XPTEUR", "XPDUSD", "PALLADIUM", "XPDGBP"]) {
       expect(getInstrumentSpec(s)).toEqual({ lotValue: 100, pipSize: 0.01 });
     }
+  });
+
+  it("gives a coin or an oil name no forex pip", () => {
+    // BTCUSD had a pip of 0.0001: 10 million pips for a stop 1,000 USD away.
+    expect(getInstrumentSpec("BTCUSD")).toEqual({ lotValue: 1, pipSize: 1 });
+    expect(getInstrumentSpec("XTIUSD")).toEqual({ lotValue: 100, pipSize: 1 });
+    expect(getInstrumentSpec("USDSEK")).toEqual({ lotValue: 100000, pipSize: 0.0001 });
   });
 });
 
